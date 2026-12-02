@@ -1,14 +1,31 @@
 import { useState, useEffect } from "react";
-import { cartSubtotal } from "../utils/cartQuantity";
+import { formatEuros, toCents, TAX_RATE_PERCENT } from "../utils/pricing";
+import { formatPoints, rewardCostTenths, earnTenths as computeEarn } from "../utils/loyalty";
+
+// Price of a cart line in euros, and the points used for it (if any).
+function LinePrice({ item }) {
+  const pointsQty = item.pointsQty ?? 0;
+  const euros = toCents(item.price) * (item.quantity - pointsQty);
+  const pts = rewardCostTenths(toCents(item.price)) * pointsQty;
+  return (
+    <span className="modal-item-price">
+      {pointsQty > 0 && <span className="line-points">⭐ {formatPoints(pts)} pts </span>}
+      {formatEuros(euros)}
+    </span>
+  );
+}
 
 function generateOrderNumber() {
   return "DL-" + Math.floor(10000 + Math.random() * 90000);
 }
 
-export default function PaymentModal({ cart, onClose, onSuccess }) {
-  const subtotal = cartSubtotal(cart);
-  const tax = subtotal * 0.2;
-  const total = subtotal + tax;
+// `onPlaceOrder(orderNumber)` creates the order (and reserves points). It returns { order } or { error }.
+export default function PaymentModal({ cart, totals, onPlaceOrder, onClose, onSuccess }) {
+  const [placed, setPlaced] = useState(null);
+  const [error, setError] = useState("");
+  // After the order is placed the cart is emptied, so the receipt uses the placed order's snapshot.
+  const lines = placed ? placed.items : cart;
+  const t = placed ? placed.totals : totals;
 
   const [step, setStep] = useState("summary");
   const [orderNumber] = useState(generateOrderNumber);
@@ -37,6 +54,16 @@ export default function PaymentModal({ cart, onClose, onSuccess }) {
     setForm((f) => ({ ...f, expiry: formatted }));
   }
 
+  function handlePay() {
+    const result = onPlaceOrder(orderNumber);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    setPlaced(result.order);
+    setStep("processing");
+  }
+
   const canPay =
     form.name.trim() &&
     form.number.replace(/\s/g, "").length === 16 &&
@@ -59,24 +86,30 @@ export default function PaymentModal({ cart, onClose, onSuccess }) {
           <div className="modal-step">
             <h2 className="modal-title">Order Summary</h2>
             <ul className="modal-item-list">
-              {cart.map((item, i) => (
-                <li key={i} className="modal-item-row">
+              {lines.map((item) => (
+                <li key={item.id} className="modal-item-row">
                   <span className="modal-item-emoji">{item.emoji}</span>
                   <span className="modal-item-name">{item.name}</span>
                   <span className="modal-item-qty">x{item.quantity}</span>
-                  <span className="modal-item-price">€{(item.price * item.quantity).toFixed(2)}</span>
+                  <LinePrice item={item} />
                 </li>
               ))}
             </ul>
             <div className="modal-totals">
               <div className="modal-totals-row">
-                <span>Subtotal</span><span>€{subtotal.toFixed(2)}</span>
+                <span>Subtotal</span><span>{formatEuros(t.fullCents)}</span>
               </div>
+              {t.pointsValueCents > 0 && (
+                <div className="modal-totals-row"><span>Paid with points</span><span>−{formatEuros(t.pointsValueCents)}</span></div>
+              )}
+              {t.discountCents > 0 && (
+                <div className="modal-totals-row"><span>Promo</span><span>−{formatEuros(t.discountCents)}</span></div>
+              )}
               <div className="modal-totals-row">
-                <span>Tax (20%)</span><span>€{tax.toFixed(2)}</span>
+                <span>Tax ({TAX_RATE_PERCENT}%)</span><span>{formatEuros(t.taxCents)}</span>
               </div>
               <div className="modal-totals-row modal-totals-total">
-                <span>Total</span><span>€{total.toFixed(2)}</span>
+                <span>Total</span><span>{formatEuros(t.totalCents)}</span>
               </div>
             </div>
             <div className="modal-actions">
@@ -139,14 +172,15 @@ export default function PaymentModal({ cart, onClose, onSuccess }) {
                 </label>
               </div>
             </div>
+            {error && <p className="points-hint">{error}</p>}
             <div className="modal-actions">
               <button className="modal-btn-secondary" onClick={() => setStep("summary")}>Back</button>
               <button
                 className="modal-btn-primary"
                 disabled={!canPay}
-                onClick={() => setStep("processing")}
+                onClick={handlePay}
               >
-                Pay €{total.toFixed(2)}
+                Pay {formatEuros(t.totalCents)}
               </button>
             </div>
           </div>
@@ -166,20 +200,27 @@ export default function PaymentModal({ cart, onClose, onSuccess }) {
             <h2 className="success-title">Payment Successful!</h2>
             <p className="success-meta">Order {orderNumber} · {formattedTime}</p>
             <ul className="modal-item-list modal-item-list--receipt">
-              {cart.map((item, i) => (
-                <li key={i} className="modal-item-row">
+              {lines.map((item) => (
+                <li key={item.id} className="modal-item-row">
                   <span className="modal-item-emoji">{item.emoji}</span>
                   <span className="modal-item-name">{item.name}</span>
                   <span className="modal-item-qty">x{item.quantity}</span>
-                  <span className="modal-item-price">€{(item.price * item.quantity).toFixed(2)}</span>
+                  <LinePrice item={item} />
                 </li>
               ))}
             </ul>
             <div className="modal-totals">
               <div className="modal-totals-row modal-totals-total">
-                <span>Total paid</span><span>€{total.toFixed(2)}</span>
+                <span>Total paid</span><span>{formatEuros(t.totalCents)}</span>
               </div>
+              {placed.spentTenths > 0 && (
+                <div className="modal-totals-row"><span>Points used</span><span>{formatPoints(placed.spentTenths)} pts</span></div>
+              )}
+              {placed.userId && placed.programId && computeEarn(t.eligibleCents) > 0 && (
+                <div className="modal-totals-row"><span>Points you will earn once delivered</span><span>+{formatPoints(computeEarn(t.eligibleCents))} pts</span></div>
+              )}
             </div>
+            {placed.userId === null && <p className="processing-subtitle">Sign in to earn loyalty points on your orders.</p>}
             <button className="modal-btn-primary modal-btn-full" onClick={onSuccess}>
               Start New Order
             </button>
